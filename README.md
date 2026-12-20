@@ -44,7 +44,7 @@ flowchart TB
     D --> F[Node Resources]
     E --> G[Decision Engine]
     F --> G
-    G <--> H[Jev Choice API]
+    G <--> H[Selected Provider]
     G -->|Node| I{Placement Validation}
     G -->|Decline| K[Pending]
     I -->|Valid| J[Resource Allocation]
@@ -74,9 +74,9 @@ type Chooser interface {
 }
 ```
 
-The [scheduler](cmd/scheduler) expects a Jev-compatible service at
-`http://127.0.0.1:19931/v1/systemone`. The [simulator](cmd/simulator)
-implements the same interface with replayed choices and a fake binder.
+The [scheduler](cmd/scheduler) accepts local model providers only. The
+[simulator](cmd/simulator) supports the same providers, offline replay, and
+optional hosted Jev calls with synthetic data. All simulator bindings are fake.
 
 If a choice fails validation, the Pod stays pending. The scheduler does not
 silently choose a different node. A chooser error or timeout stops the current
@@ -106,6 +106,47 @@ The simulator prints a JSON report to stdout and logs to stderr. Inspect
 `steps` for the resources available before each decision, `fakeBindings` for
 successful placements, and `remaining` for the final capacity of each node.
 
+### Choose a provider
+
+| `-provider` | Source | Simulator | Scheduler |
+| --- | --- | --- | --- |
+| `replay` | Built-in choices or `-choices` | Default | Disabled |
+| `kev` | Local llama.cpp System One server | Yes | Default |
+| `openjev` | Local Open Jev Workbench server | Yes | Yes |
+| `jev` | TypeSafe hosted Choice API | Opt-in | Disabled |
+
+Both local providers use `http://127.0.0.1:<port>/v1/systemone` and default to
+port 19931. Start the corresponding server separately. For example, with a
+System One compatible llama.cpp build and [Kev weights](https://huggingface.co/ggml-org/Kev-9B-GGUF):
+
+```sh
+llama-server -m Kev-9B-Q4_K_M.gguf --alias Kev-9B-Q4_K_M --host 127.0.0.1 --port 19931 --offline
+```
+
+Run the simulator in a second terminal. Use the second command if you run
+[Open Jev Workbench](https://huggingface.co/spaces/zefancai/open-jev-workbench)
+locally on port 7860.
+
+```sh
+go run ./cmd/simulator -provider kev -model Kev-9B-Q4_K_M
+go run ./cmd/simulator -provider openjev -local-port 7860
+```
+
+Kev and hosted Jev receive structured state. Open Jev Workbench requires a
+string, so its adapter serializes the same state as JSON text. All three
+receive the same question and candidate descriptions. Each run starts from
+the same synthetic workload. Later snapshots depend on earlier placements.
+The report records the provider in `source` and decision time in `steps[].elapsedMs`.
+
+**Hosted Jev incurs API charges.** Set `TYPESAFE_API_KEY` in your environment
+and run `go run ./cmd/simulator -provider jev` to send up to five synthetic
+requests to TypeSafe. Use `-model` to override `jev-latest`. Never commit the
+key. Local providers do not read it, and failures never trigger a cloud fallback.
+
+To add a provider, implement [Chooser](pkg/scheduler/actions/allocate/allocate.go)
+and wire it into the [simulator provider selection](cmd/simulator/provider.go).
+Keep placement validation and binding in the allocator.
+
 ### Build
 
 ```sh
@@ -133,9 +174,8 @@ jev-kube-scheduler/
 ## Project Status
 
 > [!NOTE]
-> Jev Kube Scheduler is under active development. The offline simulator
-> replays supplied decisions without calling a model. Live Jev integration
-> has not yet been validated. The scheduler implements a subset of Kubernetes
+> Jev Kube Scheduler is under active development. The simulator defaults
+> to offline replay. Hosted Jev has not yet been validated end to end. The scheduler implements a subset of Kubernetes
 > placement constraints and is unsuitable for production use.
 
 ## Contributing
