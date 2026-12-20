@@ -33,14 +33,28 @@ type State struct {
 type Client struct {
 	endpoint, key, model string
 	http                 *http.Client
+	textState            bool
 }
 
 func newClient(endpoint, key, model string) *Client {
-	return &Client{endpoint, key, model, &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return &Client{
+		endpoint: endpoint, key: key, model: model,
+		http: &http.Client{
+			Timeout:       5 * time.Second,
+			Transport:     &http.Transport{IdleConnTimeout: 30 * time.Second},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
 }
 
 // Cluster-backed sessions can only reach a local System One service.
-func LocalClient() *Client { return newClient("http://127.0.0.1:19931/v1/systemone", "", "jev-latest") }
+func LocalClient() *Client {
+	client, err := LocalProvider(Kev, "", DefaultPort)
+	if err != nil {
+		panic(err)
+	}
+	return client
+}
 
 func (c *Client) Choose(state State) (string, error) {
 	criteria := map[string]string{Reject: "No feasible node"}
@@ -50,7 +64,22 @@ func (c *Client) Choose(state State) (string, error) {
 		}
 		criteria[name] = "Place on " + name
 	}
-	body, err := json.Marshal(map[string]any{"model": c.model, "state": state, "questions": map[string]any{"schedule": map[string]any{"type": "choice", "instructions": instructions, "criteria": criteria}}})
+	var input any = state
+	if c.textState {
+		// Open Jev Workbench accepts a string. Keep the same JSON fields and units.
+		raw, err := json.Marshal(state)
+		if err != nil {
+			return "", err
+		}
+		input = string(raw)
+	}
+	payload := map[string]any{"state": input, "questions": map[string]any{
+		"schedule": map[string]any{"type": "choice", "instructions": instructions, "criteria": criteria},
+	}}
+	if c.model != "" {
+		payload["model"] = c.model
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
 	}
@@ -68,7 +97,7 @@ func (c *Client) Choose(state State) (string, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("Jev HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf("Choice API HTTP %d", resp.StatusCode)
 	}
 	var result struct {
 		Answers map[string]struct{ Type, Choice string }
@@ -82,7 +111,7 @@ func (c *Client) Choose(state State) (string, error) {
 	}
 	ans := result.Answers["schedule"]
 	if _, ok := criteria[ans.Choice]; !ok || ans.Type != "choice" {
-		return "", fmt.Errorf("invalid Jev choice")
+		return "", fmt.Errorf("invalid node choice")
 	}
 	return ans.Choice, nil
 }

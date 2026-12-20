@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"strings"
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -24,10 +23,11 @@ const defaults = "node-a,node-b,node-a,node-c,unschedulable"
 var requests = []int{2, 4, 1, 4, 9}
 
 type step struct {
-	Outcome string         `json:"outcome"`
-	Pod     string         `json:"pod"`
-	Before  allocate.State `json:"before"`
-	Choice  string         `json:"choice"`
+	ElapsedMS int64          `json:"elapsedMs"`
+	Outcome   string         `json:"outcome"`
+	Pod       string         `json:"pod"`
+	Before    allocate.State `json:"before"`
+	Choice    string         `json:"choice"`
 }
 type report struct {
 	Source    string                        `json:"source"`
@@ -36,28 +36,15 @@ type report struct {
 	Remaining map[string]allocate.Resources `json:"remaining"`
 }
 
-// The caller supplies decisions in FIFO order. No policy or inference runs here.
-type replay struct {
-	decisions []string
-	result    *report
-}
-
-func (r *replay) Choose(s allocate.State) (string, error) {
-	i := len(r.result.Steps)
-	if i >= len(r.decisions) {
-		return "", fmt.Errorf("missing decision for %s", s.Pod)
-	}
-	choice := r.decisions[i]
-	r.result.Steps = append(r.result.Steps, step{Pod: s.Pod, Before: s, Choice: choice})
-	return choice, nil
-}
 func podName(i int) string { return fmt.Sprintf("pod-%02d", i+1) }
 
-func simulate(choices []string) (report, error) {
-	result := report{Source: "replay"}
-	if len(choices) != len(requests) {
-		return result, fmt.Errorf("expected %d comma-separated choices", len(requests))
+func simulate(cfg config) (report, error) {
+	result := report{Source: cfg.provider}
+	chooser, err := cfg.chooser()
+	if err != nil {
+		return result, err
 	}
+	trace := &recorder{chooser: chooser, result: &result}
 	lab := uthelper.TestCommonStruct{Name: "offline", Queues: []*vc.Queue{util.BuildQueue("lab", 1, nil)}}
 	for i, gpus := range []int{2, 4, 8} {
 		r := api.BuildResourceList(fmt.Sprint(4*gpus), fmt.Sprintf("%dGi", 16*gpus))
@@ -74,7 +61,10 @@ func simulate(choices []string) (report, error) {
 	}
 	session := lab.RegisterSession(nil, nil)
 	defer lab.Close()
-	lab.Run([]framework.Action{allocate.NewWithChooser(&replay{choices, &result})})
+	lab.Run([]framework.Action{allocate.NewWithChooser(trace)})
+	if trace.err != nil {
+		return result, trace.err
+	}
 	if len(result.Steps) != len(requests) {
 		return result, fmt.Errorf("incomplete decision sequence")
 	}
@@ -108,9 +98,17 @@ func simulate(choices []string) (report, error) {
 }
 
 func main() {
-	decisions := flag.String("choices", defaults, "one node name or unschedulable per Pod")
+	var cfg config
+	flag.StringVar(&cfg.provider, "provider", "replay", "replay, kev, openjev, or jev (paid TypeSafe API)")
+	flag.IntVar(&cfg.port, "local-port", 0, "Loopback port for kev or openjev (default 19931)")
+	flag.StringVar(&cfg.model, "model", "", "Kev model alias or hosted Jev version")
+	flag.StringVar(&cfg.choices, "choices", "", "Replay only: one node name or unschedulable per Pod")
 	flag.Parse()
-	result, err := simulate(strings.Split(*decisions, ","))
+	if flag.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "unexpected positional arguments")
+		os.Exit(2)
+	}
+	result, err := simulate(cfg)
 	if err == nil {
 		out := json.NewEncoder(os.Stdout)
 		out.SetIndent("", "  ")

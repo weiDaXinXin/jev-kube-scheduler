@@ -33,8 +33,8 @@ import (
 	commonutil "volcano.sh/volcano/pkg/util"
 	"volcano.sh/volcano/pkg/version"
 
-	// Import Jev allocate action.
-	_ "volcano.sh/volcano/pkg/scheduler/actions"
+	"volcano.sh/volcano/pkg/scheduler/actions/allocate"
+	"volcano.sh/volcano/pkg/scheduler/framework"
 
 	// init assert
 	_ "volcano.sh/volcano/pkg/scheduler/util/assert"
@@ -53,6 +53,9 @@ func main() {
 	fs := pflag.CommandLine
 	s := options.NewServerOption()
 
+	provider := fs.String("provider", allocate.Kev, "Local node chooser: kev or openjev")
+	model := fs.String("model", "", "Local Kev model alias")
+	port := fs.Int("local-port", allocate.DefaultPort, "Loopback System One port")
 	s.AddFlags(fs)
 	commonutil.AddFeatureGatesFlag(fs, &s.FeatureGates)
 
@@ -85,6 +88,12 @@ func main() {
 	klog.StartFlushDaemon(*logFlushFreq)
 	defer klog.Flush()
 
+	chooser, err := allocate.LocalProvider(*provider, *model, *port)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	framework.RegisterAction(allocate.NewWithChooser(chooser))
 	if err := app.Run(s); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
